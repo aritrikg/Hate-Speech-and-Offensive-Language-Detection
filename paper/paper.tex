@@ -1,0 +1,275 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{graphicx,amsmath,booktabs,xcolor,url,cite,pgfplots,tikz}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{positioning}
+% results.tex is written by train_bert.py; red TBD marks until then
+\InputIfFileExists{results.tex}{}{}
+\newcommand{\tbd}{\textcolor{red}{TBD}}
+\providecommand{\bertAcc}{\tbd}\providecommand{\bertMF}{\tbd}\providecommand{\bertWF}{\tbd}
+\providecommand{\bertHP}{\tbd}\providecommand{\bertHR}{\tbd}\providecommand{\bertHF}{\tbd}
+\providecommand{\bertOF}{\tbd}\providecommand{\bertNF}{\tbd}
+\providecommand{\bertcm}{\tbd}
+\begin{document}
+\title{Fine-Tuned BERT for Hate Speech and Offensive Language Detection: A Step Toward Illicit Web Content Monitoring}
+\author{\IEEEauthorblockN{Aritrik Ghosh}
+\IEEEauthorblockA{Swami Vivekananda University\\ Kolkata, India}
+\and
+\IEEEauthorblockN{Pradipta Naskar}
+\IEEEauthorblockA{Swami Vivekananda University\\ Kolkata, India}
+\and
+\IEEEauthorblockN{Shweta Kumari}
+\IEEEauthorblockA{Maulana Abul Kalam Azad University\\ of Technology\\ West Bengal, India}}
+\maketitle
+
+\begin{abstract}
+Monitoring web content for abusive text requires separating hate speech from language that is merely offensive. We fine-tune \texttt{bert-base-cased} for three-class classification (hate speech, offensive language, neither) on 24,783 labeled tweets. In an initial training run, validation accuracy reached 90.38\% after two epochs and 90.32\% after three. Accuracy alone is misleading on this data: predicting the majority class already gives 77.5\%, and a TF-IDF linear support vector machine (SVM) reaches $90.14\pm0.66$\% on stratified test splits while recovering only 27\% of hate speech. We therefore evaluate with per-class and macro-averaged metrics. Held-out BERT results are: accuracy \bertAcc, macro-F1 \bertMF, hate-class recall \bertHR. We also describe a prototype for link discovery on Tor hidden services and state what is needed before such a pipeline can support illicit content detection.
+\end{abstract}
+\begin{IEEEkeywords}
+hate speech detection, offensive language, BERT, transfer learning, class imbalance, content moderation
+\end{IEEEkeywords}
+
+\section{Introduction}
+Abusive language on online platforms is too frequent to be reviewed manually. Keyword filters are a weak substitute, because the same profane word can appear in casual speech, song lyrics or a targeted attack. Davidson \emph{et al.}~\cite{davidson} showed that distinguishing hate speech from other offensive language is a central difficulty. Pretrained bidirectional Transformers~\cite{vaswani,devlin} model each word in its context and are a natural candidate for this task.
+
+This paper reports a baseline study with a longer-term aim of screening text collected from websites, including hidden services. Its contributions are:
+\begin{itemize}
+\item a reproducible BERT fine-tuning pipeline for three-class abusive language detection;
+\item a comparison protocol with majority-class and TF-IDF baselines that exposes the effect of class imbalance;
+\item a description of a preliminary Tor link-discovery prototype and of the gap between it and a deployable illicit content detector.
+\end{itemize}
+
+The study is organized around four questions. \textbf{RQ1:} How well do sparse lexical models separate the three classes? \textbf{RQ2:} How sensitive are they to preprocessing, feature type and training set size? \textbf{RQ3:} How does annotator disagreement relate to classification error? \textbf{RQ4:} Does a fine-tuned BERT encoder improve on these baselines, especially for hate speech? RQ1--RQ3 are answered with experiments reported here. RQ4 depends on the held-out BERT evaluation.
+
+Section II reviews prior work and Section III gives the technical background. Sections IV and V describe the data and method, Section VI reports results, and Sections VII--IX cover web monitoring, limitations and conclusions.
+
+The classifier addresses hate and offensive language only. It does not detect other illicit material such as fraud or trade in prohibited goods.
+
+\section{Related Work}
+\subsection{Corpora and Task Definitions}
+Work on abusive language uses differing labels, which complicates comparison. Waseem and Hovy~\cite{waseem} annotated tweets for racism and sexism and studied predictive features. Davidson \emph{et al.}~\cite{davidson} instead separated hate speech from offensive language. Zampieri \emph{et al.}~\cite{olid} proposed a hierarchical scheme that first identifies offensive posts and then their type and target. Nobata \emph{et al.}~\cite{nobata} studied abusive comments from online news and finance services with a range of linguistic features.
+
+In the related task of SMS spam detection, a bag-of-words naive Bayes baseline showed that high aggregate accuracy can hide asymmetric errors on imbalanced short text~\cite{ghoshsms}.
+
+\subsection{Models}
+Davidson \emph{et al.}~\cite{davidson} introduced the corpus used here. Their logistic regression model, built on lexical, syntactic and other features, reported an overall F1 of 0.90, but precision and recall for the hate class were only 0.44 and 0.61. Mozafari \emph{et al.}~\cite{moz19} fine-tuned BERT on the same corpus and reported weighted F1 of 0.91 with a linear classifier and 0.92 with a convolutional head. Their later work examined racial bias in such models~\cite{moz20}, a problem also documented by Sap \emph{et al.}~\cite{sap}. These figures use different splits and protocols and are context rather than a direct benchmark.
+
+HateBERT~\cite{hatebert} adapts BERT to abusive language by further pretraining on text from banned communities. Gonz\'alez-Carvajal and Garrido-Merch\'an~\cite{garrido} found BERT stronger than TF-IDF based models on several text classification tasks. Smaller models have also been proposed for hate, abuse and profanity filtering~\cite{tillmann}. Robustness remains a concern: deliberate misspellings and symbol insertion can degrade detectors~\cite{kurita,yu}. For hidden services, Alaidi \emph{et al.}~\cite{alaidi} combined a crawler with TF-IDF based classifiers to categorize illegal activity.
+
+\section{Background}
+\subsection{Recurrent Models}
+Long short-term memory networks~\cite{lstm} use gates to retain information over long sequences, and gated recurrent units~\cite{gru} simplify that design. Both process tokens in order, so context from the two directions must be obtained with separate passes.
+
+\subsection{Transformer and Self-Attention}
+The Transformer~\cite{vaswani} replaces recurrence with attention (Fig.~\ref{fig:tr}). For query, key and value matrices $Q$, $K$ and $V$,
+\begin{equation}
+\mathrm{Attn}(Q,K,V)=\mathrm{softmax}\!\left(\frac{QK^{\top}}{\sqrt{d_k}}\right)V,
+\end{equation}
+where $d_k$ is the key dimension. Multi-head attention applies this operation in several learned subspaces and concatenates the results,
+\begin{equation}
+\mathrm{MH}(X)=[\mathrm{head}_1;\dots;\mathrm{head}_h]\,W^{O}.
+\end{equation}
+Each attention sublayer is followed by a position-wise feed-forward network, with residual connections and layer normalization around both.
+\begin{figure}[!t]\centering\includegraphics[width=0.85\columnwidth]{figs/transformer}\caption{Encoder--decoder Transformer, shown for a translation example.}\label{fig:tr}\end{figure}
+
+\subsection{BERT}
+BERT~\cite{devlin} uses only the encoder stack. The base configuration has 12 layers and the large configuration 24 (Fig.~\ref{fig:stack}). It is pretrained with masked language modeling and next sentence prediction. Its input is the sum of token, segment and position embeddings. The cased base model used here has hidden size 768 and 12 attention heads. Fig.~\ref{fig:bert} shows the internal structure of an encoder unit.
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/stack}\caption{Stacked encoders in the base and large BERT configurations.}\label{fig:stack}\end{figure}
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/bert}\caption{BERT backbone and detail of one encoder unit (schematic).}\label{fig:bert}\end{figure}
+
+\subsection{Contextual Representations}
+Each output vector depends on the whole input sequence (Figs.~\ref{fig:out} and~\ref{fig:emb}). In the sentence ``He got bit by Python,'' the representation of ``Python'' can reflect the neighbouring word ``bit'' and so differ from its use in a programming context. The same property is relevant to words whose offensiveness depends on usage.
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/output}\caption{Mapping from input text to contextual embeddings.}\label{fig:out}\end{figure}
+\begin{figure}[!t]\centering\includegraphics[width=0.85\columnwidth]{figs/embed}\caption{Contextual word representations produced by the encoder stack.}\label{fig:emb}\end{figure}
+
+\section{Dataset}
+\subsection{Composition}
+The corpus~\cite{davidson} holds 24,783 English tweets labeled by crowd workers. It is strongly imbalanced (Fig.~\ref{fig:dist}). Because tweets were sampled using a hate speech lexicon, the class proportions do not represent ordinary web text.
+
+\begin{figure}[!t]\centering\includegraphics[width=0.85\columnwidth]{figs/dist}\caption{Class counts: 0 = hate speech (1,430), 1 = offensive (19,190), 2 = neither (4,163).}\label{fig:dist}\end{figure}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{figs/sample}\caption{Sample records before and after mention removal. Handles and profanity are redacted.}\label{fig:sample}\end{figure*}
+
+Each record stores the number of annotators, the votes received by each class and the majority label (Fig.~\ref{fig:sample}).
+
+\subsection{Annotator Agreement}
+Table~\ref{tab:agree} shows how often every annotator chose the final label. Only 18.4\% of hate speech labels were unanimous, against 74.8\% for offensive language and 69.0\% for neither. The minority class is therefore both rare and the most disputed. Part of the model error on it reflects uncertainty in the labels themselves.
+\begin{table}[!t]\centering\caption{Unanimous Annotator Agreement by Class}\label{tab:agree}
+\begin{tabular}{lccc}\toprule
+Class&Tweets&Unanimous&Share (\%)\\\midrule
+Hate speech&1,430&263&18.4\\
+Offensive&19,190&14,347&74.8\\
+Neither&4,163&2,872&69.0\\\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Length}
+After mention removal, the median whitespace-delimited length is 13 tokens for hate and offensive tweets and 14 for the rest (Fig.~\ref{fig:len}). The longest has 52. Length alone does not separate the classes, and padding to 512 positions is unnecessary.
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/length.pdf}\caption{Tweet length by class (outliers omitted).}\label{fig:len}\end{figure}
+
+\section{Methodology}
+The workflow has six stages (Fig.~\ref{fig:method}): data collection, preprocessing, model selection, training, evaluation and deployment.
+\begin{figure}[!t]\centering\includegraphics[width=0.5\columnwidth]{figs/method}\caption{Overall methodology.}\label{fig:method}\end{figure}
+\subsection{Preprocessing and Splits}
+User mentions are removed with the expression \verb|@[A-Za-z0-9]+\s?|. Handles containing underscores are only partly removed by this rule. Retweet markers, punctuation and case are retained. The data are divided into 18,587 training (75\%), 4,647 validation (18.75\%) and 1,549 test (6.25\%) examples. The initial BERT run used an unseeded, unstratified split. The evaluation protocol in this paper uses stratified splits with fixed seeds (0--4).
+
+\subsection{Model}
+Text is tokenized with the cased WordPiece tokenizer (vocabulary of 28,996). The final representation of the \texttt{[CLS]} token feeds a three-way classification layer, and all encoder weights are fine-tuned. Training uses Adam, learning rate $5\times10^{-5}$, batch size 8, three epochs and sparse categorical cross-entropy
+\begin{equation}
+\mathcal{L}=-\frac{1}{N}\sum_{i=1}^{N}\log p_{i,y_i},
+\end{equation}
+where $p_{i,y_i}$ is the predicted probability of the true class of sample $i$. The initial run used TensorFlow with inputs padded to 512 tokens. The accompanying evaluation script uses PyTorch and a maximum of 128 tokens, sufficient for tweets.
+
+
+The tokenizer adds \texttt{[CLS]} and \texttt{[SEP]} markers, splits rare words into subword units (for example, ``tokenization'' becomes \texttt{token} and \texttt{\#\#ization}) and produces token identifiers, segment identifiers and an attention mask. Fig.~\ref{fig:map} records tokenization of the three subsets.
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/map}\caption{Tokenization of the training, test and validation subsets.}\label{fig:map}\end{figure}
+\subsection{Baselines and Metrics}
+We compare against a majority-class predictor, logistic regression (with and without balanced class weights) and a linear SVM, implemented with scikit-learn~\cite{sklearn} on word unigram and bigram TF-IDF features (minimum document frequency 2, sublinear term frequency, $C=1$). No hyperparameter search was performed. We report accuracy, weighted F1, macro-F1 and per-class scores. For class $c$ with precision $P_c$ and recall $R_c$,
+\begin{equation}
+F_{1,c}=\frac{2P_cR_c}{P_c+R_c},\qquad \mathrm{Macro\text{-}F1}=\frac{1}{3}\sum_{c}F_{1,c}.
+\end{equation}
+Macro-F1 weights the rare hate class equally with the others.
+
+\section{Results}
+\subsection{Training Behaviour}
+Table~\ref{tab:ep} and Figs.~\ref{fig:acc} and~\ref{fig:curve} summarize the initial run. Validation loss was lowest at epoch 2 and rose slightly at epoch 3 while training loss continued to fall, an early sign of overfitting. The evaluation script therefore selects the checkpoint by validation macro-F1.
+
+\begin{table}[!t]\centering\caption{Initial BERT Training Run}\label{tab:ep}
+\begin{tabular}{ccccc}\toprule
+Epoch&Train loss&Train acc. (\%)&Val. loss&Val. acc. (\%)\\\midrule
+1&0.3153&89.52&0.2890&89.91\\
+2&0.2748&90.51&0.2816&90.38\\
+3&0.2508&91.42&0.2850&90.32\\\bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[!t]\centering\includegraphics[width=0.9\columnwidth]{figs/acc}\caption{Training and validation accuracy of the initial run (epochs indexed from 0).}\label{fig:acc}\end{figure}
+\begin{figure}[!t]\centering\includegraphics[width=0.9\columnwidth]{figs/loss}\caption{Training and validation loss of the initial run.}\label{fig:curve}\end{figure}
+\subsection{Test Performance}
+Table~\ref{tab:res} compares the models. The linear SVM gives the highest baseline accuracy, yet its hate-class recall is 0.27. Balanced logistic regression raises that recall to 0.57 and gives the best baseline macro-F1 (0.742), at lower accuracy and with hate-class precision of only 0.39. Thus the ranking of models depends on the metric.
+
+\begin{table*}[!t]\centering\caption{Test Results, Mean of Five Stratified Splits ($n=1{,}549$ Each)}\label{tab:res}
+\begin{tabular}{lcccccccc}\toprule
+Model&Acc. (\%)&Macro-F1&Weighted F1&Hate P&Hate R&Hate F1&Off. F1&Neither F1\\\midrule
+Majority class&77.47&0.291&0.676&0.000&0.000&0.000&0.873&0.000\\
+TF-IDF + LR&88.92&0.662&0.873&0.698&0.157&0.251&0.934&0.801\\
+TF-IDF + LR (balanced)&87.53&0.742&0.883&0.389&0.566&0.461&0.923&0.842\\
+TF-IDF + linear SVM&90.14&0.719&0.892&0.618&0.267&0.372&0.941&0.846\\
+BERT (fine-tuned)&\bertAcc&\bertMF&\bertWF&\bertHP&\bertHR&\bertHF&\bertOF&\bertNF\\\bottomrule
+\end{tabular}\end{table*}
+
+The pooled confusion matrix of the linear SVM (Table~\ref{tab:cm}) shows that most hate tweets (291 of 445) are labeled offensive. This matches the difficulty reported in~\cite{davidson}.
+
+\begin{table}[!t]\centering\caption{Linear SVM Confusion Matrix, Pooled Over Five Splits}\label{tab:cm}
+\begin{tabular}{lccc}\toprule
+True $\backslash$ Predicted&Hate&Offensive&Neither\\\midrule
+Hate&119&291&35\\
+Offensive&67&5751&182\\
+Neither&9&180&1111\\\bottomrule
+\end{tabular}\end{table}
+
+BERT confusion matrix (pooled): \bertcm
+
+Fig.~\ref{fig:cm} normalizes the confusion matrices by true class. Class weighting moves predictions from the offensive class toward hate speech, which raises hate recall and also adds false alarms. The precision--recall curves in Fig.~\ref{fig:pr} show that the hate class stays difficult across decision thresholds: average precision is 0.40 for the SVM and 0.34 for balanced logistic regression. The SVM therefore ranks hate tweets better even though its default threshold recovers fewer of them, which suggests that threshold tuning on validation data deserves testing.
+\begin{figure*}[!t]\centering\includegraphics[width=0.85\textwidth]{figs/cm.pdf}\caption{Row-normalized confusion matrices, pooled over five splits.}\label{fig:cm}\end{figure*}
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/pr.pdf}\caption{Precision--recall curves for the hate class, pooled over five splits.}\label{fig:pr}\end{figure}
+
+\subsection{Effect of Preprocessing}
+Table~\ref{tab:pre} compares raw text, mention removal, and a fuller cleaning that lowercases and removes mentions, links, character entities and retweet markers. For both classifiers the macro-F1 differences are smaller than the variation between splits (standard deviation up to 0.03 for the SVM). Note that the TF-IDF vectorizer lowercases all three variants by default. These results say nothing about the cased BERT input, where case and markers may matter.
+\begin{table}[!t]\centering\caption{Effect of Preprocessing (Word 1--2 Grams)}\label{tab:pre}
+\setlength{\tabcolsep}{3pt}\begin{tabular}{llccc}\toprule
+Model&Cleaning&Acc. (\%)&Macro-F1&Hate R\\\midrule
+LR (bal.)&Raw&87.45&0.739&0.557\\
+LR (bal.)&Mentions removed&87.53&0.742&0.566\\
+LR (bal.)&Full cleaning&87.24&0.738&0.564\\
+SVM&Raw&90.16&0.714&0.249\\
+SVM&Mentions removed&90.14&0.719&0.267\\
+SVM&Full cleaning&90.02&0.711&0.249\\
+\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Effect of Features}
+Table~\ref{tab:feat} varies the TF-IDF features. Adding bigrams to unigrams helps modestly, while trigrams and character 3--5 grams bring no gain. With balanced logistic regression, unigrams give the highest hate recall (0.60) at lower accuracy and macro-F1 than bigram features.
+\begin{table}[!t]\centering\caption{Effect of TF-IDF Features}\label{tab:feat}
+\setlength{\tabcolsep}{3pt}\begin{tabular}{llccc}\toprule
+Model&Features&Acc. (\%)&Macro-F1&Hate R\\\midrule
+LR (bal.)&Word 1&85.77&0.725&0.600\\
+LR (bal.)&Word 1--2&87.53&0.742&0.566\\
+LR (bal.)&Word 1--3&87.63&0.741&0.555\\
+LR (bal.)&Char 3--5&85.35&0.715&0.557\\
+SVM&Word 1&89.67&0.711&0.267\\
+SVM&Word 1--2&90.14&0.719&0.267\\
+SVM&Word 1--3&89.98&0.714&0.256\\
+SVM&Char 3--5&89.92&0.712&0.258\\
+\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Learning Curve}
+Fig.~\ref{fig:lc} trains on 10\% to 100\% of each training split. Balanced logistic regression improves from 0.672 to 0.742 in macro-F1, with most of the gain reached by half the data. The SVM rises from 0.612 to 0.719 and is still improving at full size, and its hate recall doubles from 0.13 to 0.27.
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{figs/learning.pdf}\caption{Test macro-F1 against training set size (mean and standard deviation).}\label{fig:lc}\end{figure}
+
+\subsection{Errors and Annotator Agreement}
+Table~\ref{tab:byag} separates test tweets by whether annotators were unanimous, pooled over five splits. Accuracy falls by about 20 points on disputed tweets for both models. Hate recall behaves differently in the two: it falls from 0.67 to 0.55 for balanced logistic regression but not for the SVM, whose recall is low in both groups. Evaluations on this corpus should report agreement strata alongside aggregate scores.
+\begin{table}[!t]\centering\caption{Performance by Annotator Agreement}\label{tab:byag}
+\setlength{\tabcolsep}{3pt}\begin{tabular}{llccc}\toprule
+Model&Agreement&Acc. (\%)&Macro-F1&Hate R\\\midrule
+LR (bal.)&Unanimous&93.71&0.739&0.667\\
+LR (bal.)&Disputed&73.11&0.673&0.547\\
+SVM&Unanimous&96.14&0.728&0.222\\
+SVM&Disputed&76.12&0.639&0.276\\
+\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Qualitative Examples}
+Three hand-written sentences were passed to the model from the initial run (Table~\ref{tab:ex}). The outputs are questionable: a mild insult was labeled hate speech, and a sentence that questions a person's presence in a neighbourhood was labeled neither. Three examples prove nothing statistically, but they indicate that behaviour outside the training distribution needs study.
+
+\begin{table}[!t]\centering\caption{Predictions on Hand-Written Inputs (Contains Offensive Language)}\label{tab:ex}
+\begin{tabular}{p{0.66\columnwidth}l}\toprule
+Input&Prediction\\\midrule
+``He is useless, I dont know why he came to our neighbourhood''&Neither\\
+``That guy sucks''&Hate speech\\
+``He is such a retard''&Offensive\\\bottomrule
+\end{tabular}\end{table}
+
+\section{Toward Web and Hidden-Service Monitoring}
+We built a preliminary Python prototype that sends a query to a Tor search engine through a SOCKS proxy, parses result pages with BeautifulSoup and records the content type of each link. It does not yet extract page text or pass it to the classifier, and it was not quantitatively evaluated. An end-to-end system would need: (i) safe text extraction with no download of unknown files; (ii) a labeled corpus of web and hidden-service pages; (iii) categories that cover the illicit activities of interest, since tweet-level hate speech labels do not; and (iv) an evaluation of the shift from tweets to long web pages.
+
+
+\subsection{Observed Hidden-Service Content}
+During exploratory browsing with the Tor Browser, the study reached marketplace listings for controlled substances (Fig.~\ref{fig:dark}). Such pages consist of product names, categories, prices and images, and contain little of the abusive language on which the classifier was trained. This illustrates the domain and label mismatch: detecting such listings requires new categories and training data.
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{figs/dark.png}\caption{Screenshot of a hidden-service marketplace listing. Address bar, desktop and other identifying details are removed.}\label{fig:dark}\end{figure*}
+
+\subsection{Proposed Deployment Design}
+The following design is proposed and has not been built. A crawler would retrieve only text from approved sources through an isolated host. An extraction stage would strip markup and divide long pages into overlapping segments that fit the encoder. A first classifier would assign illicit-activity categories and a second would score abusive language. Page-level results would aggregate segment scores, and items above a threshold would go to a human reviewer. Reviewer decisions would be logged for later retraining. Evaluation should cover precision at the review capacity, recall on a labeled sample, processing latency and drift over time.
+
+\section{Discussion}
+For RQ1, lexical models reach high accuracy mainly through the dominant offensive class. For RQ2, the choice of classifier and class weighting affected hate recall far more than the preprocessing variants did. Additional data still helps the SVM. For RQ3, errors concentrate on tweets that annotators also disputed, and the hate class is the most disputed. These findings set the bar for RQ4: a BERT model should be judged by macro-F1 and hate-class precision and recall on the same splits, with variation across seeds. A higher accuracy figure alone would not demonstrate a useful improvement.
+
+For practice, the operating point matters. A system that flags content for human review may accept lower precision for higher recall, while automatic removal would demand much higher precision than any baseline here achieves on hate speech.
+
+\section{Limitations and Ethics}
+The study uses one English, lexicon-sampled Twitter corpus. Hate speech is rare in it, and annotator judgments can carry dialect bias~\cite{sap,moz20}. Fairness across dialects and groups, adversarial robustness and multilingual input were not tested. Predictions should support human moderators rather than trigger automatic sanctions. Crawling hidden services can expose researchers to unlawful material and should follow institutional ethical and legal review, with data minimization.
+
+\section{Conclusion}
+We presented a BERT fine-tuning setup for separating hate speech, offensive language and neutral text. Simple TF-IDF models already approach 90\% accuracy on this corpus, so claims of improvement must rest on macro-F1 and hate-class performance over identical splits. Future work includes class-weighted or focal loss, domain-adapted encoders such as HateBERT, bias and robustness audits, and connecting the classifier to a labeled web-text corpus.
+
+\begin{thebibliography}{00}
+\bibitem{davidson} T. Davidson, D. Warmsley, M. Macy, and I. Weber, ``Automated hate speech detection and the problem of offensive language,'' in \emph{Proc. 11th Int. AAAI Conf. Web and Social Media (ICWSM)}, 2017, pp. 512--515.
+\bibitem{vaswani} A. Vaswani \emph{et al.}, ``Attention is all you need,'' in \emph{Adv. Neural Inf. Process. Syst.}, 2017, pp. 5998--6008.
+\bibitem{devlin} J. Devlin, M.-W. Chang, K. Lee, and K. Toutanova, ``BERT: Pre-training of deep bidirectional transformers for language understanding,'' in \emph{Proc. NAACL-HLT}, 2019, pp. 4171--4186.
+\bibitem{waseem} Z. Waseem and D. Hovy, ``Hateful symbols or hateful people? Predictive features for hate speech detection on Twitter,'' in \emph{Proc. NAACL Student Research Workshop}, 2016, pp. 88--93.
+\bibitem{olid} M. Zampieri, S. Malmasi, P. Nakov, S. Rosenthal, N. Farra, and R. Kumar, ``Predicting the type and target of offensive posts in social media,'' in \emph{Proc. NAACL-HLT}, 2019, pp. 1415--1420.
+\bibitem{nobata} C. Nobata, J. Tetreault, A. Thomas, Y. Mehdad, and Y. Chang, ``Abusive language detection in online user content,'' in \emph{Proc. 25th Int. Conf. World Wide Web}, 2016, pp. 145--153.
+\bibitem{ghoshsms} A. Ghosh, ``An error-sensitive and reproducible baseline for SMS spam detection using bag-of-words and multinomial naive Bayes,'' SSRN preprint 7489258, Sep. 2026, doi: 10.2139/ssrn.7489258.
+\bibitem{moz19} M. Mozafari, R. Farahbakhsh, and N. Crespi, ``A BERT-based transfer learning approach for hate speech detection in online social media,'' in \emph{Complex Networks and Their Applications VIII}, 2020, pp. 928--940.
+\bibitem{moz20} M. Mozafari, R. Farahbakhsh, and N. Crespi, ``Hate speech detection and racial bias mitigation in social media based on BERT model,'' \emph{PLoS ONE}, vol. 15, no. 8, p. e0237861, 2020.
+\bibitem{sap} M. Sap, D. Card, S. Gabriel, Y. Choi, and N. A. Smith, ``The risk of racial bias in hate speech detection,'' in \emph{Proc. 57th Annu. Meeting Assoc. Comput. Linguistics}, 2019, pp. 1668--1678.
+\bibitem{hatebert} T. Caselli, V. Basile, J. Mitrovi\'c, and M. Granitzer, ``HateBERT: Retraining BERT for abusive language detection in English,'' in \emph{Proc. 5th Workshop on Online Abuse and Harms}, 2021, pp. 17--25.
+\bibitem{garrido} S. Gonz\'alez-Carvajal and E. C. Garrido-Merch\'an, ``Comparing BERT against traditional machine learning text classification,'' arXiv:2005.13012, 2020.
+\bibitem{tillmann} C. Tillmann, A. Trivedi, and B. Bhattacharjee, ``Efficient models for the detection of hate, abuse and profanity,'' arXiv:2402.05624, 2024.
+\bibitem{kurita} K. Kurita, A. Belova, and A. Anastasopoulos, ``Towards robust toxic content classification,'' arXiv:1912.06872, 2019.
+\bibitem{yu} S. Yu, J. Choi, and Y. Kim, ``Don't be a fool: Pooling strategies in offensive language detection from user-intended adversarial attacks,'' in \emph{Findings Assoc. Comput. Linguistics: NAACL}, 2024, pp. 3456--3467.
+\bibitem{alaidi} A. H. M. Alaidi, R. M. Al\_airaji, H. T. S. Alrikabi, I. A. Aljazaery, and S. H. Abbood, ``Dark web illegal activities crawling and classifying using data mining techniques,'' \emph{Int. J. Interact. Mobile Technol.}, vol. 16, no. 10, pp. 122--139, 2022.
+\bibitem{lstm} S. Hochreiter and J. Schmidhuber, ``Long short-term memory,'' \emph{Neural Comput.}, vol. 9, no. 8, pp. 1735--1780, 1997.
+\bibitem{gru} K. Cho \emph{et al.}, ``Learning phrase representations using RNN encoder-decoder for statistical machine translation,'' in \emph{Proc. EMNLP}, 2014, pp. 1724--1734.
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\end{thebibliography}
+\end{document}
