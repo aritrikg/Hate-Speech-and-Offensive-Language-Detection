@@ -14,6 +14,4 @@ https://raw.githubusercontent.com/t-davidson/hate-speech-and-offensive-language/
     pdflatex paper_no_tbd.tex   # only existing results
     pdflatex paper.tex          # includes BERT rows; TBD until results.tex exists
 
-## Not included
-The original TensorFlow notebook and Tor link-collector from the thesis
-(Appendices A-D). The initial BERT training table comes from that notebook.
+
